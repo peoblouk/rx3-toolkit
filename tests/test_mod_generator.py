@@ -184,6 +184,17 @@ class ModGeneratorTests(unittest.TestCase):
             self.assertRegex(plain, rb"keyshift\|KEY SHIFT\|1\n")
             self.assertNotIn(b"|SHARED COMPONENTS|", plain)
 
+    def test_search_beatjump_name_is_written_to_utility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            key = directory / "aes256.key"
+            key.write_bytes(b"0123456789012345678901234567890\n")
+            result = build_runtime(
+                "1.20", ["search-beatjump"], key, directory, root=REPOSITORY
+            )
+            plain = load_firmware_codec().read_autoexec(result.output, key)
+            self.assertIn(b"search-beatjump|SEARCH ONE-BAR BEAT JUMP|1\n", plain)
+
     def test_the_image_lists_declared_options_for_utility(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

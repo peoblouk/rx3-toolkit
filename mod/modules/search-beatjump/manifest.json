@@ -1,0 +1,34 @@
+{
+  "id": "search-beatjump",
+  "name": {
+    "en": "SEARCH One-bar Beat Jump",
+    "fr": "SEARCH Beat Jump d'une mesure"
+  },
+  "description": {
+    "en": "Make SEARCH left jump back one bar and SEARCH right jump forward one bar. Holds and releases are suppressed.",
+    "fr": "SEARCH gauche recule d'une mesure et SEARCH droite avance d'une mesure. Les maintiens et relâchements sont ignorés."
+  },
+  "firmwares": [
+    "1.19",
+    "1.20"
+  ],
+  "default": false,
+  "order": 30,
+  "category": "beatjump",
+  "runtime_directory": "search-beatjump",
+  "namespace": "search_beatjump",
+  "requires": [
+    "core"
+  ],
+  "conflicts": [],
+  "files": [
+    {
+      "source": "module.sh",
+      "target": "module.sh",
+      "executable": false
+    }
+  ],
+  "build_files": [
+    "rx3_search_beatjump_module.c"
+  ]
+}

@@ -81,6 +81,7 @@ Beat Jump reaches 32 beats instead of 16, and answers every press at once withou
 - **32-beat Beat Jump**: in BEAT JUMP pad mode, pads **7** and **8** jump 32 beats back and forward instead of 8 for real phase mixing.
 - **Immediate Beat Jump**: repeated presses jump at once instead of waiting for the next quantized step.
 - **Other "under the hood shenaningans" for better beat jumps** with much more reactivity than stock, as in Serato.
+- **SEARCH One-bar Beat Jump**: enable this optional module in **Modules**. Each press of the physical SEARCH buttons jumps four beats back or forward. Holding or releasing a button leaves playback alone. The change takes effect after the player process restarts. [Module guide](mod/modules/search-beatjump/README.md)
 
 ## BROWSE
 
