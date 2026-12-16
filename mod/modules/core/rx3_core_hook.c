@@ -1800,6 +1800,15 @@ __attribute__((constructor)) static void initialize(void)
        native hooks as clients arrive. */
     unsigned int started = rx3_modules_start();
     if (rx3_modules_failures()) { rx3_modules_stop(); rx3_utility_remove(); return; }
+    /* A module can need track notifications without contributing any UI. */
+    if (rx3_modules_uses_track_load()) {
+        original_load = (load_fn)install_hook(
+            &load_hook, PCM_LOAD, load_guard, (void *)hooked_load, (void **)&original_load);
+        if (!original_load) {
+            log_line("rejected: unexpected PcmReader::load prologue");
+            goto reject_performance_hooks;
+        }
+    }
     if (!rx3_panel_count() && !rx3_image_contributions() && !rx3_browse_count() &&
         !rx3_titles_enabled()) {
         if (started) {
@@ -1817,8 +1826,9 @@ __attribute__((constructor)) static void initialize(void)
 
     /* PcmReader::load is the core deck-identity service: readers meet their
        decks there, and track notifications go out from it. */
-    original_load = (load_fn)install_hook(
-        &load_hook, PCM_LOAD, load_guard, (void *)hooked_load, (void **)&original_load);
+    if (!original_load)
+        original_load = (load_fn)install_hook(
+            &load_hook, PCM_LOAD, load_guard, (void *)hooked_load, (void **)&original_load);
     if (!original_load) {
         log_line("rejected: unexpected PcmReader::load prologue");
         goto reject_performance_hooks;

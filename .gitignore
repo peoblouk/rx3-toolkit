@@ -9,6 +9,8 @@
 *.o
 *.a
 *.rx3stem
+*.exe
+*.exe.sha256
 
 # Private laboratory material
 /local/

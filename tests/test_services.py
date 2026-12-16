@@ -331,6 +331,60 @@ int main(void) {
 }
 ''', ['core/services/rx3_audio.c'], ['-D_DEFAULT_SOURCE', '-D_DARWIN_C_SOURCE'])
 
+    def test_audio_position_observers_share_stream_without_owning_it(self):
+        self.run_units(HOOKS + r'''
+#include "core/services/rx3_audio.c"
+static unsigned long native_stream(void *s, unsigned long p, struct rx3_stereo *o, unsigned long n) {
+    (void)s; (void)p; for (unsigned long i = 0; i < n; i++) o[i].left = 1; return n;
+}
+static void native_talkover(void *s, void *t, struct rx3_stereo *o, int n) {
+    (void)s; (void)t; (void)o; (void)n;
+}
+static void *original_for(unsigned long a) {
+    return a == 0x000c292cu ? (void *)native_stream : (void *)native_talkover;
+}
+static unsigned observed_a, observed_b, processed;
+static void observer_a(unsigned d, const void *r, int p, struct rx3_stereo *o, unsigned n) {
+    (void)o; (void)n; assert(d == 0 && r && p == 101); observed_a++;
+}
+static void observer_b(unsigned d, const void *r, int p, struct rx3_stereo *o, unsigned n) {
+    (void)o; (void)n; assert(d == 0 && r && p == 101); observed_b++;
+}
+static void processor(unsigned d, const void *r, int p, struct rx3_stereo *o, unsigned n) {
+    (void)d; (void)r; (void)p; (void)n; processed++; o[0].left = 2;
+}
+static const char a = 0, b = 0, c = 0;
+int main(void) {
+    int reader = 0;
+    uint8_t stretch[16] = {0};
+    void *pointer = &reader;
+    memcpy(stretch + 4, &pointer, sizeof(pointer));
+    struct rx3_stereo out[1] = {{0, 0}};
+    rx3_audio_track_loaded(0, &reader);
+    assert(rx3_audio.observe_deck_stream(&a, observer_a));
+    assert(rx3_audio.observe_deck_stream(&b, observer_b));
+    assert(!rx3_audio.observe_deck_stream(&a, observer_a));
+    assert(installed == 1 && rx3_audio_count() == 1);
+    unsigned long (*stream)(void *, unsigned long, struct rx3_stereo *, unsigned long) = hooked(0x000c292cu);
+    stream(stretch, 101, out, 1);
+    assert(observed_a == 1 && observed_b == 1 && processed == 0 && out[0].left == 1);
+    assert(rx3_audio.claim_deck_stream(&c, processor));
+    stream(stretch, 101, out, 1);
+    assert(observed_a == 2 && observed_b == 2 && processed == 1 && out[0].left == 2);
+    rx3_audio.release_deck_stream(&c);
+    assert(detached == 0 && rx3_audio_count() == 1);
+    stream(stretch, 101, out, 1);
+    assert(observed_a == 3 && observed_b == 3 && processed == 1);
+    rx3_audio.stop_observing_deck_stream(&a);
+    assert(detached == 0);
+    stream(stretch, 101, out, 1);
+    assert(observed_a == 3 && observed_b == 4);
+    rx3_audio.stop_observing_deck_stream(&b);
+    assert(detached == 1 && released == 1 && rx3_audio_count() == 0);
+    return 0;
+}
+''', [], ['-D_DEFAULT_SOURCE', '-D_DARWIN_C_SOURCE'])
+
     def test_native_replacements_are_retained_once_published(self):
         self.run_units(HOOKS + r'''
 #include "core/services/rx3_images.h"

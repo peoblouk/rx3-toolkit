@@ -10,6 +10,9 @@ static int start(const struct rx3_services *services)
     return now_playing_feature_install();
 }
 const struct rx3_module rx3_now_playing_module = {
-    RX3_MODULE_API_VERSION, sizeof(struct rx3_module), "now-playing",
-    now_playing_feature_configured, start, now_playing_feature_remove, 0, 0, 0, 0, 0, 0
+    .version = RX3_MODULE_API_VERSION, .size = sizeof(struct rx3_module),
+    .name = "now-playing", .configured = now_playing_feature_configured,
+    .start = start, .stop = now_playing_feature_remove,
+    .track_did_load = now_playing_feature_track_did_load,
+    .track_will_load = now_playing_feature_track_will_load
 };

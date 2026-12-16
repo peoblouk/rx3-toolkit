@@ -42,6 +42,8 @@ static struct stage deck_stage, master_stage, beat_fx_stage, capture_stage;
 /* Audio thread only: the pre-capture runs once per block on one bus. */
 static struct rx3_stereo capture_copy[RX3_BEAT_FX_CAPTURE_FRAMES];
 static void *volatile deck_readers[2];
+struct stream_observer { const void *owner; rx3_deck_stream_fn client; };
+static struct stream_observer stream_observers[4];
 
 static void drain(struct stage *stage)
 {
@@ -62,6 +64,12 @@ static unsigned long stream_hooked(void *stretch, unsigned long position,
     int deck = rx3_audio_deck_for_reader(reader);
     if (client && output && frames && deck >= 0)
         client((unsigned int)deck, reader, (int)position, output, (unsigned int)frames);
+    if (output && frames && deck >= 0)
+        for (unsigned int i = 0; i < sizeof(stream_observers) / sizeof(stream_observers[0]); i++) {
+            rx3_deck_stream_fn observer = __atomic_load_n(&stream_observers[i].client, __ATOMIC_SEQ_CST);
+            if (observer)
+                observer((unsigned int)deck, reader, (int)position, output, (unsigned int)frames);
+        }
     __atomic_sub_fetch(&deck_stage.active, 1u, __ATOMIC_SEQ_CST);
     return result;
 }
@@ -134,7 +142,70 @@ static int claim_deck_stream(const void *owner, rx3_deck_stream_fn client)
     return claim(&deck_stage, owner, (void *)client, TIMESTRETCH_STREAM, stream_guard,
                  (void *)stream_hooked);
 }
-static void release_deck_stream(const void *owner) { release(&deck_stage, owner); }
+static int has_stream_observers(void)
+{
+    for (unsigned int i = 0; i < sizeof(stream_observers) / sizeof(stream_observers[0]); i++)
+        if (__atomic_load_n(&stream_observers[i].client, __ATOMIC_SEQ_CST))
+            return 1;
+    return 0;
+}
+static void release_deck_stream(const void *owner)
+{
+    if (!owner || deck_stage.owner != owner) return;
+    __atomic_store_n(&deck_stage.client, 0, __ATOMIC_SEQ_CST);
+    drain(&deck_stage);
+    deck_stage.owner = 0;
+    if (!has_stream_observers()) {
+        int detached = deck_stage.original && detach_hook(&deck_stage.hook);
+        drain(&deck_stage);
+        if (!detached) {
+            log_line("audio: native stream retained after restore failure");
+            return;
+        }
+        (void)release_hook(&deck_stage.hook);
+        deck_stage.original = 0;
+    }
+}
+static int observe_deck_stream(const void *owner, rx3_deck_stream_fn client)
+{
+    if (!owner || !client) return 0;
+    unsigned int free_slot = sizeof(stream_observers) / sizeof(stream_observers[0]);
+    for (unsigned int i = 0; i < sizeof(stream_observers) / sizeof(stream_observers[0]); i++) {
+        if (stream_observers[i].owner == owner) return 0;
+        if (!stream_observers[i].owner && free_slot == sizeof(stream_observers) / sizeof(stream_observers[0]))
+            free_slot = i;
+    }
+    if (free_slot == sizeof(stream_observers) / sizeof(stream_observers[0])) return 0;
+    if (!deck_stage.original) {
+        deck_stage.original = install_hook(&deck_stage.hook, TIMESTRETCH_STREAM, stream_guard,
+                                           (void *)stream_hooked, (void **)&deck_stage.original);
+        if (!deck_stage.original) return 0;
+    }
+    stream_observers[free_slot].owner = owner;
+    __atomic_store_n(&stream_observers[free_slot].client, client, __ATOMIC_SEQ_CST);
+    return 1;
+}
+static void stop_observing_deck_stream(const void *owner)
+{
+    if (!owner) return;
+    for (unsigned int i = 0; i < sizeof(stream_observers) / sizeof(stream_observers[0]); i++) {
+        if (stream_observers[i].owner != owner) continue;
+        __atomic_store_n(&stream_observers[i].client, 0, __ATOMIC_SEQ_CST);
+        drain(&deck_stage);
+        stream_observers[i].owner = 0;
+        if (!deck_stage.owner && !has_stream_observers()) {
+            int detached = deck_stage.original && detach_hook(&deck_stage.hook);
+            drain(&deck_stage);
+            if (!detached) {
+                log_line("audio: native stream retained after restore failure");
+                return;
+            }
+            (void)release_hook(&deck_stage.hook);
+            deck_stage.original = 0;
+        }
+        return;
+    }
+}
 static int claim_master(const void *owner, rx3_master_fn client)
 {
     return claim(&master_stage, owner, (void *)client, MIC_TALKOVER, master_guard,
@@ -178,10 +249,11 @@ int rx3_audio_deck_for_reader(const void *reader)
 }
 unsigned int rx3_audio_count(void)
 {
-    return (deck_stage.owner != 0) + (master_stage.owner != 0) + (beat_fx_stage.owner != 0);
+    return (deck_stage.owner != 0 || has_stream_observers()) +
+           (master_stage.owner != 0) + (beat_fx_stage.owner != 0);
 }
 
 const struct rx3_audio_service rx3_audio = {
     claim_deck_stream, release_deck_stream, claim_master, release_master,
-    claim_beat_fx, release_beat_fx
+    claim_beat_fx, release_beat_fx, observe_deck_stream, stop_observing_deck_stream
 };

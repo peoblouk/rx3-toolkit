@@ -141,3 +141,12 @@ int rx3_modules_uses_audio(void)
         if (active[i] && rx3_bundle[i]->audio_started) return 1;
     return 0;
 }
+
+int rx3_modules_uses_track_load(void)
+{
+    if (rx3_bundle_count > RX3_MODULE_LIMIT) return 0;
+    for (unsigned int i = 0; i < rx3_bundle_count; i++)
+        if (active[i] && (rx3_bundle[i]->track_will_load || rx3_bundle[i]->track_did_load))
+            return 1;
+    return 0;
+}

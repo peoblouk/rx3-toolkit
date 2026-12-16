@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Failure injection and deterministic interleavings from the runtime audit."""
 import pathlib
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -376,10 +377,12 @@ static int stub_air(unsigned int deck, int x) { (void)x; return deck == 0; }
 #define NOW_PLAYING_ON_AIR     ((unsigned long)stub_air)
 struct now_playing_address { uint16_t family, port; uint32_t address; uint8_t zero[8]; };
 struct now_playing_deck { volatile unsigned int revision; uint8_t loaded; uint32_t track_id;
+                          uint32_t load_id; const void *reader;
                           uint16_t title[NOW_PLAYING_TITLE_UNITS]; };
 struct now_playing_text { char bytes[NOW_PLAYING_DATAGRAM_MAX]; unsigned int length; };
 static struct now_playing_deck now_playing_decks[2];
 static unsigned int now_playing_sequence;
+static uint32_t now_playing_session_id = 9;
 static struct now_playing_text now_playing_last_decks;
 static int now_playing_screen_title;
 static void now_playing_read_title(unsigned int index, uint16_t *title) { (void)index; (void)title; }
@@ -393,7 +396,9 @@ static long sendto(int fd, const void *data, size_t n, int flags, const void *to
 int main(void){
  now_playing_decks[0].loaded = 1; now_playing_decks[0].track_id = 2;
  now_playing_decks[0].title[0] = 'D'; now_playing_decks[0].title[1] = 'O';
+ now_playing_decks[0].load_id = 7;
  now_playing_send("start", 0); assert(sent == 1 && strstr(last, "\"sequence\":0"));
+ assert(strstr(last, "\"sessionId\":9") && strstr(last, "\"loadId\":7"));
  /* The player's status updates repeat; nothing a listener sees moved. */
  for (int i = 0; i < 50; i++) now_playing_send("change", 1);
  assert(sent == 1);
@@ -404,33 +409,179 @@ int main(void){
 }
 ''', [])
 
+    def test_now_playing_replay_timer_survives_wrap(self):
+        source = MODULES / 'now-playing/rx3_now_playing_feature.h'
+        replay_due = function(source, 'now_playing_phrase_replay_due')
+        compiler = shutil.which('gcc') or shutil.which('cc') or shutil.which('clang')
+        if not compiler:
+            self.skipTest('native C compiler required')
+        body = r'''
+#include <assert.h>
+#include <limits.h>
+''' + replay_due + r'''
+int main(void){
+ assert(!now_playing_phrase_replay_due(9999u, 0u));
+ assert(now_playing_phrase_replay_due(10000u, 0u));
+ assert(!now_playing_phrase_replay_due(4999u, UINT_MAX - 4999u));
+ assert(now_playing_phrase_replay_due(5000u, UINT_MAX - 4999u));
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as temporary:
+            unit = pathlib.Path(temporary) / 'timer.c'
+            binary = unit.with_suffix('.exe')
+            unit.write_text(body)
+            subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            str(unit), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_now_playing_decodes_masked_and_unmasked_phrase_analysis(self):
+        self.run_units(r'''
+#include "now-playing/rx3_now_playing_analysis.h"
+#include "core/api/rx3_memory_api.h"
+#include <stdio.h>
+static void put16(uint8_t *bytes,unsigned at,unsigned value){
+ bytes[at]=(uint8_t)(value>>8);bytes[at+1]=(uint8_t)value;
+}
+static void put32(uint8_t *bytes,unsigned at,unsigned value){
+ bytes[at]=(uint8_t)(value>>24);bytes[at+1]=(uint8_t)(value>>16);
+ bytes[at+2]=(uint8_t)(value>>8);bytes[at+3]=(uint8_t)value;
+}
+static void make_tag(uint8_t *tag,int masked){
+ static const uint8_t mask[19]={0xcb,0xe1,0xee,0xfa,0xe5,0xee,0xad,0xee,0xe9,0xd2,
+  0xe9,0xeb,0xe1,0xe9,0xf3,0xe8,0xe9,0xf4,0xe1};
+ memset(tag,0,80);memcpy(tag,"PSSI",4);
+ put32(tag,4,32);put32(tag,8,80);put32(tag,12,24);put16(tag,16,2);
+ put16(tag,18,1);put16(tag,26,65);
+ unsigned first=32,second=56;
+ put16(tag,first,1);put16(tag,first+2,1);put16(tag,first+4,1);tag[first+7]=1;
+ put16(tag,second,2);put16(tag,second+2,33);put16(tag,second+4,2);
+ tag[second+9]=1;put16(tag,second+12,35);
+ tag[first+21]=1;put16(tag,first+22,29);
+ tag[second+21]=1;put16(tag,second+22,61);
+ if(masked==2)put16(tag,12,1);
+ if(masked)for(unsigned at=18;at<80;at++)
+  tag[at]^=(uint8_t)(mask[(at-18+(masked==2))%19]+2);
+}
+int main(void){
+ uint8_t tag[80];
+ for(int masked=0;masked<3;masked++){
+  make_tag(tag,masked);struct now_playing_phrase_map map={0};
+  assert(now_playing_parse_pssi(tag,sizeof(tag),&map));
+  assert(map.mood==1&&map.end_beat==65&&map.count==2);
+  assert(map.phrases[0].kind==1&&map.phrases[0].variant==1);
+  assert(map.phrases[1].kind==2&&map.phrases[1].variant==3);
+  assert(map.phrases[0].fill_beat==29&&map.phrases[1].fill_beat==61);
+ }
+ make_tag(tag,0);put16(tag,58,0);
+ struct now_playing_phrase_map invalid={0};
+ assert(!now_playing_parse_pssi(tag,sizeof(tag),&invalid));
+ make_tag(tag,0);put16(tag,32+22,33);
+ assert(!now_playing_parse_pssi(tag,sizeof(tag),&invalid));
+ make_tag(tag,0);tag[32+21]=0;
+ assert(now_playing_parse_pssi(tag,sizeof(tag),&invalid)&&!invalid.phrases[0].fill_beat);
+ make_tag(tag,0);put16(tag,12,2);
+ assert(!now_playing_parse_pssi(tag,sizeof(tag),&invalid));
+ make_tag(tag,0);put32(tag,8,79);
+ assert(!now_playing_parse_pssi(tag,sizeof(tag),&invalid));
+ return 0;
+}
+''', [], ['-Wno-unused-function'])
+
+    def test_now_playing_position_maps_reader_frames_through_pqtz(self):
+        source = MODULES / 'now-playing/rx3_now_playing_feature.h'
+        beat_at_frame = function(source, 'now_playing_beat_at_frame')
+        self.run_units(r'''
+#include "now-playing/rx3_now_playing_analysis.h"
+#include "core/api/rx3_memory_api.h"
+#include <stdio.h>
+static void put16(uint8_t *bytes, unsigned at, unsigned value) {
+    bytes[at] = (uint8_t)(value >> 8); bytes[at + 1] = (uint8_t)value;
+}
+static void put32(uint8_t *bytes, unsigned at, uint32_t value) {
+    bytes[at] = (uint8_t)(value >> 24); bytes[at + 1] = (uint8_t)(value >> 16);
+    bytes[at + 2] = (uint8_t)(value >> 8); bytes[at + 3] = (uint8_t)value;
+}
+static int reserve(const void *owner, unsigned long bytes, unsigned long floor) {
+    (void)owner; (void)bytes; (void)floor; return 1;
+}
+static void settle(const void *owner, unsigned long bytes) { (void)owner; (void)bytes; }
+static void abandon(const void *owner, unsigned long bytes) { (void)owner; (void)bytes; }
+static void release(const void *owner, unsigned long bytes) { (void)owner; (void)bytes; }
+static unsigned long available(void) { return 100000; }
+static unsigned long held(void) { return 0; }
+static const struct rx3_memory_service memory = {
+    reserve, settle, abandon, release, available, held
+};
+''' + beat_at_frame + r'''
+int main(void) {
+    uint8_t bytes[60] = {0};
+    memcpy(bytes, "PMAI", 4); put32(bytes, 4, 12); put32(bytes, 8, sizeof(bytes));
+    memcpy(bytes + 12, "PQTZ", 4); put32(bytes, 16, 24); put32(bytes, 20, 48);
+    put32(bytes, 32, 3);
+    for (unsigned i = 0; i < 3; i++) {
+        put16(bytes, 36 + i * 8, i + 1); put16(bytes, 38 + i * 8, 500000);
+        put32(bytes, 40 + i * 8, i * 500);
+    }
+    FILE *file = tmpfile(); assert(file);
+    assert(fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes));
+    fflush(file);
+    struct now_playing_phrase_map map = {0};
+    static const char owner = 0;
+    assert(now_playing_read_beat_grid_file(fileno(file), sizeof(bytes), &memory, &owner, &map));
+    /* A beat grid remains usable with no PSSI or beyond its exclusive end. */
+    map.end_beat = 0;
+    uint32_t beat = 0;
+    assert(now_playing_beat_at_frame(&map, 22050, &beat) && beat == 2);
+    map.end_beat = 2;
+    assert(now_playing_beat_at_frame(&map, 44100, &beat) && beat == 3);
+    assert(now_playing_beat_at_frame(&map, 0, &beat) && beat == 1);
+    assert(!now_playing_beat_at_frame(&map, -1, &beat));
+    assert(!now_playing_beat_at_frame(&map, 3 * 44100, &beat));
+    munmap(map.beat_times_ms, map.beat_grid_bytes);
+    fclose(file);
+    return 0;
+}
+''', [], ['-D_DEFAULT_SOURCE', '-Wno-unused-function'])
+
     def test_now_playing_retains_live_hooks_and_drains_before_release(self):
         remove = function(MODULES / 'now-playing/rx3_now_playing_feature.h', 'now_playing_feature_remove')
         self.run_units(r'''
 #include "core/api/rx3_module_api.h"
+#include "now-playing/rx3_now_playing_analysis.h"
 static unsigned now_playing_callbacks,detached,released,fail;
 static int now_playing_running,now_playing_thread_started;
+static int now_playing_loader_claimed=1;
+static int now_playing_decks[2];
+static unsigned loader_released;
 static pthread_t now_playing_thread;
 static int now_playing_wake[2]={-1,-1},now_playing_socket=-1;
 static struct installed_hook now_playing_mixer_hook,now_playing_unload_hook,now_playing_load_hook,now_playing_status_hook;
 static void *original_now_playing_mixer,*original_now_playing_unload,*original_now_playing_load,*original_now_playing_status;
+static struct now_playing_phrase_map now_playing_phrase_maps[2];
+static volatile unsigned int now_playing_phrase_lock;
 #define NOW_PLAYING_DONTWAIT 0
 static int send(int fd,const void *data,size_t n,int flags){(void)fd;(void)data;(void)n;(void)flags;return 1;}
 static int detach(struct installed_hook *h){(void)h;__atomic_add_fetch(&detached,1,__ATOMIC_SEQ_CST);return !fail;}
 static int release(struct installed_hook *h){(void)h;assert(!now_playing_callbacks);released++;return 1;}
-static const struct rx3_services services={.detach_hook=detach,.release_hook=release};
+static void loader_release(const void *owner){assert(owner==now_playing_decks);loader_released++;}
+static void now_playing_lock_phrase_map(void){(void)__sync_lock_test_and_set(&now_playing_phrase_lock,1);}
+static void now_playing_unlock_phrase_map(void){__sync_lock_release(&now_playing_phrase_lock);}
+static void now_playing_release_grid(struct now_playing_phrase_map *map){(void)map;}
+static const struct rx3_loader_service loader={.release=loader_release};
+static const struct rx3_services services={.detach_hook=detach,.release_hook=release,.loader=&loader};
 static const struct rx3_services *framework=&services;
 ''' + remove + r'''
 static void *stop(void *arg){(void)arg;now_playing_feature_remove();return 0;}
 int main(void){
  original_now_playing_mixer=original_now_playing_unload=original_now_playing_load=original_now_playing_status=(void *)1;
- fail=1;now_playing_feature_remove();assert(!released && original_now_playing_load);
+ fail=1;now_playing_feature_remove();assert(!released && !loader_released && original_now_playing_load);
  fail=0;detached=0;now_playing_callbacks=1;pthread_t thread;
  assert(!pthread_create(&thread,0,stop,0));
  while(__atomic_load_n(&detached,__ATOMIC_SEQ_CST)<4)usleep(1000);
  assert(original_now_playing_load);
  __atomic_store_n(&now_playing_callbacks,0,__ATOMIC_SEQ_CST);pthread_join(thread,0);
- assert(released==4 && !original_now_playing_load && !original_now_playing_mixer);
+ assert(released==4 && loader_released==1 && !original_now_playing_load && !original_now_playing_mixer);
  return 0;
 }
 ''', [], ['-pthread'])

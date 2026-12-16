@@ -5,8 +5,8 @@
     "fr": "Morceau en cours"
   },
   "description": {
-    "en": "Sends titles and BPM to compatible streaming software, which you configure separately. Title display is not included.",
-    "fr": "Transmet les titres et BPM à un logiciel de diffusion compatible, à configurer séparément. L’affichage des titres n’est pas inclus."
+    "en": "Sends deck status and Rekordbox phrase analysis to compatible software over the rear USB-B link.",
+    "fr": "Transmet l’état des decks et l’analyse des phrases Rekordbox à un logiciel compatible via le port USB-B arrière."
   },
   "firmwares": [
     "1.19",
@@ -30,6 +30,7 @@
   ],
   "build_files": [
     "rx3_now_playing_decl.h",
+    "rx3_now_playing_analysis.h",
     "rx3_now_playing_feature.h",
     "rx3_now_playing_module.c"
   ],
@@ -38,14 +39,14 @@
       "nowPlaying.usage": "Technical setup for your streaming software",
       "nowPlaying.connect": "Activate this module, create the mod and load it on the RX3. Connect the rear USB-B port to your computer.",
       "nowPlaying.receive": "With Python 3 installed, open a terminal in the rx3-toolbox source folder and run:",
-      "nowPlaying.overlay": "Allow incoming UDP port 50123 in your firewall. The terminal displays both decks as JSON, updating when track information changes.",
+      "nowPlaying.overlay": "Allow incoming UDP port 50123 in your firewall. The terminal displays deck status and available Rekordbox phrase analysis as JSON.",
       "nowPlaying.integration": "To display titles in your stream or record a set list, connect this data to a tool that can read it. This module supplies the data; it does not create an overlay or save a set list."
     },
     "fr": {
       "nowPlaying.usage": "Configuration technique pour votre logiciel de diffusion",
       "nowPlaying.connect": "Activez ce module, créez le mod et chargez-le sur le RX3. Reliez le port USB-B arrière à votre ordinateur.",
       "nowPlaying.receive": "Avec Python 3 installé, ouvrez un terminal dans le dossier source rx3-toolbox et lancez :",
-      "nowPlaying.overlay": "Autorisez le port UDP 50123 entrant dans votre pare-feu. Le terminal affiche les deux decks en JSON et se met à jour lorsque leurs informations changent.",
+      "nowPlaying.overlay": "Autorisez le port UDP 50123 entrant dans votre pare-feu. Le terminal affiche l’état des decks et l’analyse des phrases Rekordbox disponible en JSON.",
       "nowPlaying.integration": "Pour afficher les titres dans votre stream ou enregistrer votre sélection, utilisez un outil capable de lire ces données. Ce module transmet les informations, sans créer d’overlay ni enregistrer de liste de morceaux."
     }
   }

@@ -5,9 +5,9 @@
 /* Typed audio stages. Each stage has one owner at a time; a second claim
  * fails without replacing the first. Processing runs on the player's audio
  * threads and must not allocate, perform I/O or wait. The core counts callers
- * in flight: release() detaches the native hook, drains admitted callbacks
- * and only then returns, so it must not be called from a callback. Buffers
- * belong to the player and are valid only during the call.
+ * in flight: release() and stop_observing_deck_stream() drain admitted callbacks
+ * before returning, so neither may be called from a callback. Buffers belong
+ * to the player and are valid only during the call.
  */
 struct rx3_stereo { float left, right; };
 
@@ -40,6 +40,10 @@ struct rx3_audio_service {
     void (*release_master)(const void *owner);
     int (*claim_beat_fx)(const void *owner, const struct rx3_beat_fx_client *);
     void (*release_beat_fx)(const void *owner);
+    /* Read-only telemetry sharing the same native stream hook as the owner.
+       Observers must not change output or block the audio thread. */
+    int (*observe_deck_stream)(const void *owner, rx3_deck_stream_fn);
+    void (*stop_observing_deck_stream)(const void *owner);
 };
 extern const struct rx3_audio_service rx3_audio;
 #endif
