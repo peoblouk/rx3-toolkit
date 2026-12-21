@@ -1,0 +1,18 @@
+{
+  "id": "audio-link",
+  "name": {"en": "Master TCP", "fr": "Master TCP"},
+  "description": {
+    "en": "Send the stereo master over USB-B to QLC+ PEO or the Toolkit receiver. Cannot be combined with Samples.",
+    "fr": "Envoyez le master stéréo par USB-B à QLC+ PEO ou au récepteur du Toolkit. Incompatible avec Samples."
+  },
+  "firmwares": ["1.20"],
+  "default": false,
+  "order": 115,
+  "category": "streaming",
+  "runtime_directory": "audio-link",
+  "namespace": "audio_link",
+  "requires": ["core"],
+  "conflicts": ["samples"],
+  "files": [{"source": "module.sh", "target": "module.sh"}],
+  "build_files": ["audio_link_module.c", "ring.h"]
+}

@@ -4,7 +4,7 @@
 struct oc_sha { uint32_t h[8]; uint64_t bytes; unsigned int used; uint8_t block[64]; };
 static uint32_t oc_be32(const uint8_t *p)
 { return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3]; }
-static uint64_t oc_be64(const uint8_t *p)
+static inline uint64_t oc_be64(const uint8_t *p)
 { return (uint64_t)oc_be32(p)<<32 | oc_be32(p+4); }
 static uint32_t oc_rotr(uint32_t x, unsigned int n) { return (x>>n)|(x<<(32-n)); }
 static void oc_sha_block(struct oc_sha *s, const uint8_t *p)
@@ -55,6 +55,6 @@ static void oc_sha_end(struct oc_sha *s, uint8_t out[32])
     oc_sha_block(s,s->block);
     for(unsigned int i=0;i<32;i++) out[i]=(uint8_t)(s->h[i/4]>>(24-8*(i%4)));
 }
-static int oc_hash_equal(const void *p,unsigned int n,const uint8_t expected[32])
+static inline int oc_hash_equal(const void *p,unsigned int n,const uint8_t expected[32])
 { struct oc_sha s;uint8_t h[32];oc_sha_init(&s);oc_sha_add(&s,p,n);oc_sha_end(&s,h);return !memcmp(h,expected,32); }
 #endif

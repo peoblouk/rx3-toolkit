@@ -87,6 +87,13 @@ if not prebuilt_hook.is_absolute():
     prebuilt_hook = repository / prebuilt_hook
 resources.append((str(prebuilt_hook), "resources/prebuilt"))
 
+# Whitelist release files. The pairing is specific to the PC that builds
+# the drive and must never be embedded in the application.
+if sys.platform == "win32":
+    for filename in ("sender", "wasapi.dll", "librx3_core.so", "oc-player",
+                     "ffmpeg", "NOTICE.txt", "COPYING.LGPLv2.1", "ZLIB-LICENSE.txt"):
+        resources.append((str(repository / "build/live" / filename), "resources/live"))
+
 # Include the optional desktop helper when built for this platform. A build
 # without it keeps native RX3 preparation and reports OverCue as unavailable.
 native_name = "rx3-overcue-audio" + (".exe" if sys.platform == "win32" else "")

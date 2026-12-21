@@ -104,6 +104,11 @@ static int stems_request_cancelled(const void *opaque)
         __atomic_load_n(&request->context->generation, __ATOMIC_SEQ_CST) != request->generation;
 }
 
+#ifdef RX3_OC_LIVE
+static void stems_load_pending(void *unused);
+#include "rx3_stems_live.h"
+#endif
+
 /* A loader job: every pending request, newest per deck, then return. */
 static void stems_load_pending(void *unused)
 {
@@ -136,7 +141,16 @@ static void stems_load_pending(void *unused)
             !stems_read(request->fds[0], magic, 8u, &io) && !memcmp(magic, "RX3PKG2\0", 8u);
         count = stems_io_cancelled(&io) ? 0u :
             packaged ? stems_package_load(request->fds[0], next, other_bytes, &io)
+#ifdef RX3_OC_LIVE
+                     : request->live_frames ? 0u
+#endif
                      : stems_load_set(request->fds, next, other_bytes, &io);
+#ifdef RX3_OC_LIVE
+        if (request->live_frames && (count != 2u || !stems_live_matches(request, next))) {
+            log_line("OverCue: package or WAV identity mismatch");
+            count = 0u;
+        }
+#endif
         if (packaged && count) log_line("stems package: package verified");
         stems_lock();
         if (!stems_request_cancelled(request) &&
@@ -158,6 +172,9 @@ static void stems_load_pending(void *unused)
                 log_number("stems ready, available roles = ", count + 1u);
                 if (count < wanted) log_line("stems reduced: an additional stem was rejected");
             } else {
+#ifdef RX3_OC_LIVE
+                if (request->live_frames) __atomic_store_n(&context->selection, 0u, __ATOMIC_SEQ_CST);
+#endif
                 __atomic_store_n(&context->armed, 0, __ATOMIC_SEQ_CST);
                 __atomic_store_n(&context->status, 3u, __ATOMIC_SEQ_CST);
                 log_line("stems rejected: no valid resident set");
@@ -183,6 +200,16 @@ static void stems_feature_track_will_load(unsigned int deck, void *reader,
         context->pending_fds[i] = -1;
     }
     context->pending_path[0] = 0;
+#ifdef RX3_OC_LIVE
+    stems_live_paths[deck][0] = 0;
+    stems_release_request(stems_pending_loads[deck]);
+    stems_pending_loads[deck] = 0;
+    if (stems_live_started && stems_live_label(track_info)) {
+        context->pending_has_stem = 0;
+        stems_unlock();
+        return;
+    }
+#endif
     if (!stem_path_for_track(track_info, context->pending_path, sizeof(context->pending_path))) {
         static const char *suffix[3] = {".rx3stem", ".rx3drums", ".rx3bass"};
         char path[1024];
@@ -232,11 +259,18 @@ static void stems_feature_track_did_load(unsigned int deck, void *reader,
     unsigned int count = 0u;
     while (count < 3u && context->pending_fds[count] >= 0) count++;
     unsigned int available = count ? (2u << count) - 1u : 0u;
+#ifdef RX3_OC_LIVE
+    if (!count && reader && stems_live_started &&
+        (stems_live_label(track_info) || stems_live_music(track_info))) {
+        memcpy(stems_live_paths[deck], track_info, str_length(track_info) + 1u);
+        available = 7u;
+    }
+#endif
     unsigned int old = __atomic_load_n(&context->selection, __ATOMIC_SEQ_CST);
     __atomic_store_n(&context->selection, ((old & ~255u) + 256u) | available * 17u, __ATOMIC_SEQ_CST);
     stems_set_mask(context, available);
-    __atomic_store_n(&context->armed, count != 0u, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&context->status, count ? 1u : 0u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&context->armed, available != 0u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&context->status, available ? 1u : 0u, __ATOMIC_SEQ_CST);
     __atomic_store_n(&context->reader, reader, __ATOMIC_SEQ_CST);
     struct stems_load_request *request = count ? mmap(0, 4096u, PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;

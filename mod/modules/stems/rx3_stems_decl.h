@@ -88,6 +88,10 @@ struct stems_load_request {
     void *reader;
     uint32_t generation;
     int fds[3];
+#ifdef RX3_OC_LIVE
+    uint32_t live_frames;
+    char live_sha[64];
+#endif
 };
 
 static struct stems_deck_context stems_decks[2] = {

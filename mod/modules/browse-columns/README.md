@@ -1,7 +1,8 @@
 # Browse Columns
 
-Adds a third metadata column to the native Browse track list. The two native
-columns keep their existing source and Rekordbox configuration. Folder/category
+Adds a third metadata column to the native Browse track list. Rating keeps
+BPM and Camelot key together in the middle column, including when the first
+track has a Key Match badge. Other choices keep the native columns. Folder/category
 navigation remains native. While this module is active, the floating Browse
 LOAD 1 / LOAD 2 buttons are hidden and their touch actions are disabled. The
 selected row keeps all three values; use the physical LOAD buttons to load a
@@ -22,7 +23,12 @@ separate scrolling surface.
 
 Choose **BPM** (default), **Key (Camelot)**, **Artist**, **Duration**, or **Rating** in the Toolkit module settings. The build writes `browse-columns.column` (7, 10, 11, 13 or 15) to the drive's `RX3_RUNTIME/settings.cfg`; `module.sh` reads it as data, validates the field and exports `RX3_BROWSE_FIELD`. No settings code is executed. On the deck, UTILITY > RX3 TOOLKIT > THIRD COLUMN changes it too; the new column shows once the drive is plugged in again (the line reads AFTER REPLUG until then).
 
-Rating shows the deck's own five stars, filled and empty (★★★☆☆), as the native column does when the list is sorted by rating; an unrated track shows five empty stars. On firmware 1.19 the player formats the rating record itself, so the column copies that text like any other field. Rating uses the generic metadata path rather than the fast local read, so it costs more per track than BPM, Key, Artist or Duration.
+Rating shows the deck's own five stars (★★★☆☆). An unrated track shows five
+empty stars. Missing values show an em dash. The middle heading sorts by BPM.
+Use the native Sort menu to order by key while keeping Rating visible.
+Rating and BPM share one native metadata request per uncached track. The
+DeviceSQL accessor for Rating has not been verified on firmware 1.20, so this
+layout skips the optional local snapshot.
 
 ## USB settings
 
@@ -54,13 +60,13 @@ dispatch hook preserves the direction across the native signed-byte conversion,
 scoped to the current native task. The existing comparator performs the actual
 sort, including cached requests; the renderer never reorders a visible page.
 
-Overlapping row updates reuse raw metadata and track keys for up to thirty seconds
-in a fixed 32-entry cache (about 34 KiB). Identity includes the database context,
-connection, source index, navigation depth, sort and requested fields, plus the
-native track row. Track-key changes and provider removal invalidate it through
-an atomic generation. Expiry is absolute: repeated hits never keep a value alive
-indefinitely. Read failures are retried; colours and MASTER compatibility are
-not cached. This reduces redundant database work in host scenarios; hardware
+Overlapping row updates reuse raw metadata and track keys in a fixed 32-entry
+cache (about 34 KiB). Identity includes the database context, connection, source
+index, drive, database kind, sort, requested fields, track ID and native track
+row. Track-key changes and provider removal invalidate the cache through an
+atomic generation. Badge changes and elapsed time alone do not evict entries.
+The worker retries failed reads and evaluates MASTER compatibility for each
+page. This reduces redundant database work in host scenarios. Hardware
 latency and cold-page costs still need measurement. See
 [the scrolling investigation](../../../REFERENCES.md#doc-browse-scroll-performance).
 

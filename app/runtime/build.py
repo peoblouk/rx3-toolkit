@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from app.localization import Message
 from app.runtime.metadata import categories, category_metadata, localized
+from app.runtime import live
 
 import hashlib
 import importlib.util
@@ -626,7 +627,7 @@ def _undefined_elf32_symbols(data: bytes) -> set[str]:
 
 
 def compile_arm_hook(source: pathlib.Path, output: pathlib.Path, compiler: str | None = None,
-                     sources: tuple[pathlib.Path, ...] = ()) -> None:
+                     sources: tuple[pathlib.Path, ...] = (), *, live_modules: bool = False) -> None:
     compiler = compiler or os.environ.get("CC") or shutil.which("clang")
     if not compiler:
         raise ValueError("Clang is required to compile the performance core from source")
@@ -651,6 +652,7 @@ def compile_arm_hook(source: pathlib.Path, output: pathlib.Path, compiler: str |
         "-nostdlib",
         "-Wl,--hash-style=sysv",
         "-Wl,--build-id=none",
+        *(["-DRX3_AUDIO_LINK=1", "-DRX3_OC_LIVE=1"] if live_modules else []),
         "-o",
         str(output),
         str(source),
@@ -808,7 +810,10 @@ def build_runtime(
             f"no module is built for firmware {firmware}; this tree knows {known}"
         )
     selected = resolve_patches(definitions, patch_ids)
-    by_module = _validate_supplied_files(supplied_files, selected)
+    if set(supplied_files or {}).intersection(live.WORKERS):
+        raise ValueError("Master TCP and OverCue Live use the bundled workers")
+    workers, live_hook = live.resources(p.patch_id for p in selected)
+    by_module = _validate_supplied_files({**(supplied_files or {}), **workers}, selected)
 
     compatibility = root / "mod/compatibility.sh"
     if not compatibility.is_file():
@@ -858,7 +863,8 @@ def build_runtime(
                 (destination / name).chmod(0o644)
             if patch.arm_hook:
                 hook_path = destination / patch.arm_hook.target
-                supplied = prebuilt_hook or root / f"prebuilt/{patch.arm_hook.target}"
+                supplied = live_hook if patch.patch_id == "core" and live_hook else (
+                    prebuilt_hook or root / f"prebuilt/{patch.arm_hook.target}")
                 if supplied.is_file():
                     notify(Message("job.armCheck"))
                     shutil.copy2(supplied, hook_path)

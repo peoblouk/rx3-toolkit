@@ -65,6 +65,7 @@
     "rx3_stems_panel.h",
     "rx3_stems_audio.h",
     "rx3_stems_loader.h",
+      "rx3_stems_live.h",
     "rx3_stems_package.h",
     "rx3_stems_io.h",
     "rx3_stems_limits.h",

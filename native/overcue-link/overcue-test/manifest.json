@@ -1,0 +1,14 @@
+{
+  "id": "overcue-test",
+  "name": "OverCue USB test",
+  "description": "One direct AAC tone transfer on the rear USB link. No audio hooks.",
+  "firmwares": ["1.20"],
+  "default": false,
+  "order": 110,
+  "category": "diagnostics",
+  "runtime_directory": "overcue-test",
+  "namespace": "oc_test",
+  "requires": ["core"],
+  "conflicts": [],
+  "files": [{"source": "module.sh", "target": "module.sh"}]
+}

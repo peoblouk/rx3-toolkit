@@ -264,6 +264,7 @@ int main(void) {
     def test_audio_stages_order_ownership_and_deck_identity(self):
         self.run_units(HOOKS + r'''
 #include "core/services/rx3_audio.h"
+void log_line(const char *s) { (void)s; }
 static unsigned stream_calls, talkover_calls;
 static float seen_by_talkover;
 static unsigned long native_stream(void *s, unsigned long p, struct rx3_stereo *o, unsigned long n) {
@@ -334,6 +335,7 @@ int main(void) {
     def test_audio_position_observers_share_stream_without_owning_it(self):
         self.run_units(HOOKS + r'''
 #include "core/services/rx3_audio.c"
+void log_line(const char *s) { (void)s; }
 static unsigned long native_stream(void *s, unsigned long p, struct rx3_stereo *o, unsigned long n) {
     (void)s; (void)p; for (unsigned long i = 0; i < n; i++) o[i].left = 1; return n;
 }

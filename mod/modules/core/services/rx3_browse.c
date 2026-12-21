@@ -34,7 +34,6 @@ static void (*original_sort_keys)(unsigned,unsigned,int);
 static int (*set_sort_type)(void *,unsigned,unsigned,unsigned,unsigned)=(void *)0x17bd28u;
 static unsigned sort_pending,sort_observed,sort_capture,sort_cancelled;
 static unsigned primary_field,secondary_field,preserve_field;
-static unsigned preserve_db,preserve_depth,secondary_db,secondary_depth;
 static int native_browse_visible(void);
 static int native_track_layout(void);
 static int (*track_layout)(void)=native_track_layout;
@@ -265,13 +264,16 @@ static void *local_record(void *context,const uint32_t *record,unsigned drive,
 {
     __atomic_add_fetch(&callbacks,1u,__ATOMIC_SEQ_CST);
     void *result=original_local_record(context,record,drive,kind,mode,category);
+    const struct rx3_browse_column *c=__atomic_load_n(&column,__ATOMIC_SEQ_CST);
+    /* Rating and BPM share a single native metadata stream. No verified
+     * DeviceSQL rating accessor exists, so a second snapshot would be unused. */
     if(result && kind==1 && drive>1 && drive<4 && (mode==1 || mode==2) &&
-       (track(record[4]&255u)) && (column || marker)) {
+       track(record[4]) && record[0] && (c || marker) && (!c || c->field!=10)) {
         unsigned started=metadata_clock();
         /* Each lookup is a DeviceSQL read on the stick being browsed. Fetch only
          * what a visible field or the key marker can ask for; the client falls
          * back to its own path for anything this snapshot did not capture. */
-        unsigned wanted=column?column->field:0,kept=__atomic_load_n(&preserve_field,__ATOMIC_SEQ_CST);
+        unsigned wanted=c?c->field:0,kept=__atomic_load_n(&preserve_field,__ATOMIC_SEQ_CST);
         int want_artist=wanted==7 || kept==7,want_key=marker || wanted==15 || kept==15;
         struct local_metadata item;memset(&item,0,sizeof(item));
         item.generation=__atomic_load_n(&local_generation,__ATOMIC_SEQ_CST);
@@ -365,10 +367,10 @@ static int local_values(void *db,unsigned id,unsigned field,uint16_t value[128],
 enum { METADATA_SLOTS=32 };
 static struct {
     const void *context,*db;
-    unsigned connection,index,depth,sort,field,second,epoch;
+    unsigned connection,index,drive,kind,peer,sort,field,second,epoch;
 } metadata_scope;
 static struct {
-    unsigned used,id,key,key_valid,values_valid,key_time,value_time;
+    unsigned used,id,key,key_valid,values_valid;
     uint8_t identity[532];
     uint16_t value[128],other[128];
 } metadata_cache[METADATA_SLOTS];
@@ -380,18 +382,24 @@ static unsigned metadata_clock(void)
     return (unsigned)((uint64_t)now.seconds*1000u+(unsigned long)now.micros/1000u);
 }
 static unsigned (*metadata_now)(void)=metadata_clock;
-static void metadata_bind(const void *context,void *db,unsigned index,unsigned depth,
+static int same_source(const void *context,void *db,unsigned index,unsigned drive)
+{
+    return metadata_scope.context==context && metadata_scope.db==db &&
+        metadata_scope.connection==word(db) && metadata_scope.index==index &&
+        metadata_scope.drive==drive && metadata_scope.kind==word((uint8_t *)db+8);
+}
+static void metadata_bind(const void *context,void *db,unsigned index,unsigned drive,
                           unsigned sort,unsigned field,unsigned second)
 {
-    unsigned epoch=__atomic_load_n(&metadata_epoch,__ATOMIC_SEQ_CST),connection=word(db);
-    if(metadata_scope.context!=context || metadata_scope.db!=db ||
-       metadata_scope.connection!=connection || metadata_scope.index!=index ||
-       metadata_scope.depth!=depth || metadata_scope.sort!=sort ||
+    unsigned epoch=__atomic_load_n(&metadata_epoch,__ATOMIC_SEQ_CST);
+    if(!same_source(context,db,index,drive) || metadata_scope.sort!=sort ||
        metadata_scope.field!=field || metadata_scope.second!=second || metadata_scope.epoch!=epoch) {
         METRIC_ADD(scopes,1);
-        memset(metadata_cache,0,sizeof(metadata_cache));metadata_next=0;
-        metadata_scope.context=context;metadata_scope.db=db;metadata_scope.connection=connection;
-        metadata_scope.index=index;metadata_scope.depth=depth;metadata_scope.sort=sort;
+        for(unsigned i=0;i<METADATA_SLOTS;i++)metadata_cache[i].used=0;
+        metadata_next=0;
+        metadata_scope.context=context;metadata_scope.db=db;metadata_scope.connection=word(db);
+        metadata_scope.index=index;metadata_scope.drive=drive;metadata_scope.kind=word((uint8_t *)db+8);
+        metadata_scope.sort=sort;
         metadata_scope.field=field;metadata_scope.second=second;metadata_scope.epoch=epoch;
     }
 }
@@ -399,7 +407,7 @@ static unsigned metadata_values(void *db,unsigned id,const uint8_t identity[532]
                                 unsigned field,uint16_t value[128],unsigned second,uint16_t other[128])
 {
     value[0]=other[0]=0;
-    if(!need_key && !field && !second)return 0;
+    if(!id || (!need_key && !field && !second))return 0;
     unsigned slot=METADATA_SLOTS;
     for(unsigned i=0;i<METADATA_SLOTS;i++)if(metadata_cache[i].used && metadata_cache[i].id==id &&
         !memcmp(metadata_cache[i].identity,identity,532)) {slot=i;break;}
@@ -410,24 +418,22 @@ static unsigned metadata_values(void *db,unsigned id,const uint8_t identity[532]
         metadata_cache[slot].used=1;metadata_cache[slot].id=id;
         memcpy(metadata_cache[slot].identity,identity,532);
     } else METRIC_ADD(hits,1);
-    /* Exported USB metadata follows the native list/source lifetime. A wall
-     * clock timeout forced an entire visible page through synchronous I/O. */
-    {
-        unsigned key=0;
-        if(local_values(db,id,field,metadata_cache[slot].value,second,metadata_cache[slot].other,&key)) {
-            metadata_cache[slot].values_valid=1;metadata_cache[slot].key=key;
-            metadata_cache[slot].key_valid=key<=24;
-            METRIC_ADD(local_hits,1);
-        }
-    }
+    /* A fresh server snapshot supersedes a cached row even for the same ID.
+     * Stage both fields so a partial local lookup cannot alter a valid pair. */
     unsigned key=0;
+    if(local_values(db,id,field,value,second,other,&key)) {
+        memcpy(metadata_cache[slot].value,value,256);memcpy(metadata_cache[slot].other,other,256);
+        metadata_cache[slot].values_valid=1;metadata_cache[slot].key=key;
+        metadata_cache[slot].key_valid=key>=1 && key<=24;
+        METRIC_ADD(local_hits,1);
+        /* A captured zero is an unanalysed track, not a mailbox retry. */
+        if(key<=24)return need_key?key:0;
+    }
     if(need_key) {
         if(!metadata_cache[slot].key_valid) {
             METRIC_ADD(key_queries,1);
             metadata_cache[slot].key=track_key(db,id);
             metadata_cache[slot].key_valid=metadata_cache[slot].key>=1 && metadata_cache[slot].key<=24;
-            metadata_cache[slot].key_time=metadata_now();
-
         }
         key=metadata_cache[slot].key;
     }
@@ -435,8 +441,6 @@ static unsigned metadata_values(void *db,unsigned id,const uint8_t identity[532]
         if(!metadata_cache[slot].values_valid) {
             metadata_cache[slot].values_valid=values_for(db,id,key,field,metadata_cache[slot].value,
                                                        second,metadata_cache[slot].other);
-            metadata_cache[slot].value_time=metadata_now();
-
         }
         memcpy(value,metadata_cache[slot].value,256);memcpy(other,metadata_cache[slot].other,256);
         /* Key text follows the current key lookup, including failed lookups. */
@@ -464,6 +468,10 @@ static unsigned append(uint8_t *dest,const uint8_t *entry,const uint16_t *value,
     put_half(dest+22+n++*2,END);put_half(dest+22+n++*2,SEP);
     put_half(dest+20,n);return 22+n*2;
 }
+static int key_badge(unsigned category)
+{
+    return category==51 || category==52 || (category>=120 && category<=122);
+}
 static uint8_t *replace_row_field(uint8_t *entry,uint8_t replacement[532],
                                  const uint16_t *value,unsigned field,unsigned row,
                                  unsigned *category)
@@ -473,7 +481,7 @@ static uint8_t *replace_row_field(uint8_t *entry,uint8_t replacement[532],
     unsigned length=0;while(length<127 && value[length])length++;
     memcpy(replacement,entry,22);put_half(replacement+20,length);
     memcpy(replacement+22,value,length*2);
-    if(*category!=52)*category=field;
+    if(!key_badge(*category))*category=field;
     return replacement;
 }
 static unsigned observed_sort(unsigned code)
@@ -483,21 +491,13 @@ static unsigned observed_sort(unsigned code)
         base==5 || base==8 || base==13 || base==16 || base==17;
     return base|(down?128u:0u);
 }
-static unsigned semantic_field(unsigned category,unsigned previous)
+static unsigned semantic_field(unsigned category)
 {
     /* Compatibility badges are row presentation, never metadata categories. */
-    if(category==51 || category==52 || (category>=120 && category<=122))
-        return previous?previous:15;
+    if(key_badge(category))return 0;
     /* Sorted by rating, the native column carries category 100, not field 10. */
     if(category==100)return 10;
     return category;
-}
-/* A Rating third column already shows the stars the native column switches to
- * when sorted by rating, and a preserved BPM drops the key. In both cases the
- * native column shows BPM and key instead, as it does unsorted. */
-static int native_bpm_key(const struct rx3_browse_column *column,unsigned second,unsigned preserved)
-{
-    return column && column->field==10 && (second==10 || (preserved && second==13));
 }
 static void bpm_key_text(uint16_t value[128],unsigned key)
 {
@@ -522,32 +522,37 @@ static void process(uint8_t *context,uint8_t *message,
     if(!db || !word(db)){invalidate_metadata();return;}
     unsigned native_sort=word((uint8_t *)db+16);
     __atomic_store_n(&sort_observed,observed_sort(native_sort),__ATOMIC_SEQ_CST);
-    if(preserve_field && (preserve_db!=(unsigned)(unsigned long)db || preserve_depth!=word((uint8_t *)db+4)))preserve_field=0;
     /* A folder/category list remains the native two-pane navigator. */
-    for(unsigned i=0;i<count-1;i++)if(!track(half(context+rows+i*532+4))){invalidate_metadata();return;}
-    __atomic_store_n(&track_list,1u,__ATOMIC_SEQ_CST);
-    __atomic_store_n(&primary_field,half(context+rows+4),__ATOMIC_SEQ_CST);
-    unsigned source=20;
+    for(unsigned i=0;i<count-1;i++)if(!track(half(context+rows+i*532+4))){
+        preserve_field=secondary_field=0;invalidate_metadata();return;
+    }
+    unsigned source=20,native_field=0;
     for(unsigned i=0;i<count;i++) {
         if(source+22>bytes){invalidate_metadata();return;}
         unsigned len=half(message+0x70+source+20);
         if(len>255 || source+22+len*2>bytes){invalidate_metadata();return;}
+        if(i && !native_field)native_field=semantic_field(half(message+0x70+source));
         source+=22+len*2;
     }
-    unsigned first_row=0x84u+22u+half(message+0x98u)*2u;
-    unsigned depth=word((uint8_t *)db+4);
-    if(secondary_db!=(unsigned)(unsigned long)db || secondary_depth!=depth)secondary_field=0;
-    secondary_db=(unsigned)(unsigned long)db;secondary_depth=depth;
-    unsigned second=preserve_field?preserve_field:semantic_field(half(message+first_row),secondary_field);
-    int bpm_key=native_bpm_key(column,second,preserve_field);
-    /* The field the native column is rewritten with, if any. */
-    unsigned replace=bpm_key?13u:preserve_field;
-    if(bpm_key)second=13;
-    __atomic_store_n(&secondary_field,second,__ATOMIC_SEQ_CST);
     unsigned expected=0;
     if(!__atomic_compare_exchange_n(&busy,&expected,1u,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)){invalidate_metadata();return;}
+    unsigned drive=word((uint8_t *)db+4),field=column?column->field:0;
+    unsigned peer=word((uint8_t *)(unsigned long)word(db)+4);
+    /* A connection can change from local to remote at the same address. */
+    if(metadata_scope.peer!=peer){metadata_scope.peer=peer;metadata_scope.db=0;}
+    if(!same_source(context,db,index,drive) || metadata_scope.field!=field)
+        preserve_field=secondary_field=0;
+    /* Rating owns the composite on every track page, including a first page
+     * made entirely of badges. Sorting changes order, never this layout. */
+    int bpm_key=field==10;
+    unsigned replace=bpm_key?13u:preserve_field;
+    unsigned second=replace?replace:native_field;
+    if(!second)second=secondary_field?secondary_field:15u;
+    __atomic_store_n(&primary_field,half(context+rows+4),__ATOMIC_SEQ_CST);
+    __atomic_store_n(&secondary_field,second,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&track_list,1u,__ATOMIC_SEQ_CST);
     memcpy(rebuilt,message,0x84);source=20;unsigned dest=20;
-    metadata_bind(context,db,index,depth,native_sort,column?column->field:0,replace);
+    metadata_bind(context,db,index,drive,native_sort,field,replace);
     struct rx3_harmonic_reference harmony=harmonic_reference();
     unsigned ref=word(context+0x10af8) && harmony.key>=0?(unsigned)harmony.key+1:0;
     for(unsigned i=0;i<count;i++) {
@@ -556,18 +561,14 @@ static void process(uint8_t *context,uint8_t *message,
         uint16_t value[128]={0},native_value[128]={0};unsigned badge=0;
         if(i) {
             unsigned id=word(context+rows+(i-1)*532);
-            int need_key=(marker && ref) || bpm_key || (column && (column->field==15 || replace==15));
-            key=metadata_values(db,id,context+rows+(i-1)*532,need_key,
-                                column?column->field:0,value,replace,native_value);
+            int need_key=(marker && ref) || bpm_key || field==15 || replace==15;
+            key=metadata_values(db,id,context+rows+(i-1)*532,need_key,field,value,replace,native_value);
             if(bpm_key)bpm_key_text(native_value,key);
             if(marker && ref && key>=1 && key<=24) {
                 if(harmony.native_keys&(1u<<(key-1)))category=52;
             }
-            if(marker)category=marker->category(ref,key,category);
-            if(column) {
-                if(!value[0]){value[0]=0x2014;value[1]=0;}
-                if(column->field==15 && marker)badge=marker->image(category);
-            }
+            if(column && !value[0]){value[0]=0x2014;value[1]=0;}
+            if(replace && !native_value[0]){native_value[0]=0x2014;native_value[1]=0;}
         } else if(column)copy_text(value,column->caption,127);
         uint8_t replacement[532];
         if(column && replace) {
@@ -576,7 +577,10 @@ static void process(uint8_t *context,uint8_t *message,
                 static const uint16_t heading[]={'B','P','M',0};unsigned keep=category;
                 entry=replace_row_field(entry,replacement,heading,13,1,&keep);
             } else entry=replace_row_field(entry,replacement,native_value,replace,i,&category);
-            if(i && marker)category=marker->category(ref,key,category);
+        }
+        if(i && marker) {
+            category=marker->category(ref,key,category);
+            if(field==15)badge=marker->image(category);
         }
         unsigned size=column?append(rebuilt+0x70+dest,entry,value,badge):old_size;
         if(!column)memcpy(rebuilt+0x70+dest,entry,size);
@@ -714,8 +718,6 @@ static int sort_select(void *context,void *response,void *request)
         if(column && track_list && index<=4 && code==sort_pending) {
             static const uint16_t empty[]={0};
             preserve_field=__atomic_load_n(&secondary_field,__ATOMIC_SEQ_CST);
-            preserve_db=word(ctx+(index+0x1bceu)*4u+4u);
-            preserve_depth=preserve_db?word((uint8_t *)(unsigned long)preserve_db+4):0;
             ctx[0x15]=1;
             unsigned native_code=0x4000u|(code&127u)|((code&128u)?0x8000u:0u);
             result=send_sorted(context,response,request,(int)native_code,empty);
@@ -916,6 +918,18 @@ static void scroll_run(unsigned lane)
     original_scroll_run(lane);
     __atomic_sub_fetch(&callbacks,1u,__ATOMIC_SEQ_CST);
 }
+static int scroll_matches(unsigned lane,unsigned row)
+{
+    /* A different source can reuse both the selected row and its track ID.
+     * Only the prefix belongs to the scrolling surface, never the badge. */
+    const uint16_t *s=(const void *)(scroll_strings+lane*0x1ce4+(row+1)*0x238);
+    unsigned n=0;
+    while(n<255 && s[n] && s[n]!=SEP) {
+        if(scroll_text[lane][n]!=s[n])return 0;
+        n++;
+    }
+    return !scroll_text[lane][n];
+}
 /* Stock scroll eligibility was computed before the added column narrowed the
  * text. Reuse its setup for the selected native glyph after layout is final. */
 static void scroll_observe(void *model)
@@ -928,7 +942,7 @@ static void scroll_observe(void *model)
     for(unsigned lane=0;lane<2;lane++) {
         int glyph_id=(int)(int16_t)half(scroll_ids+0x100+(row+lane*12)*2);
         if(model!=object_by_id(root,glyph_id))continue;
-        if(scroll_seen[lane]==id && scroll_row[lane]==row && scroll_owned[lane])return;
+        if(scroll_seen[lane]==id && scroll_row[lane]==row && scroll_owned[lane] && scroll_matches(lane,row))return;
         uint8_t *state=scroll_state+lane*0x74;
         if(scroll_owned[lane]) {
             scroll_kill(0x82a,word(state+8));scroll_kill(0x82a,word(state+0x10));

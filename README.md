@@ -1,6 +1,35 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 <h1 align="center">XDJ-RX3 Toolkit</h1>
 
+## Windows · RX3 Master TCP and OverCue Live
+
+This development branch includes the optional OverCue Live workflow. The [upstream port](https://github.com/peoblouk/rx3-toolkit/tree/feat/usb-master-telemetry) follows the newer module API and focuses on BROWSE, Master TCP, Now playing and SEARCH. The two branches use different versions of the core. Keep the sources and compiled workers from the same branch together.
+
+- **BROWSE** keeps BPM and key alongside Rating across pages. Choose Rating as the third column.
+- **SEARCH One-bar Beat Jump** moves four beats per press instead of scrubbing. Turn it off to restore normal SEARCH behavior.
+
+On an RX3 with firmware **1.20**, open **Modules**, select **1.20** and tick the features you need. Build the USB drive on the Windows account that will receive the audio. The first build creates a private pairing file under `%LOCALAPPDATA%\XDJ-RX3 Toolkit\audio-link`. Keep that file private. The application does not include anyone’s pairing file.
+
+- **Master TCP** sends a single stereo PCM16 master via the rear USB-B cable. For direct light analysis, use the PEO edition of QLC+ with **Auto Show → Živě → Vstup → RX3 Master TCP**. Close any standalone receiver. QLC+ PEO handles discovery and playback analysis itself. The Toolkit and VB-CABLE can stay closed. Samples and Master TCP require exclusive use of the same mixer hook.
+- **Now playing** sends deck and phrase information on UDP 50123. The master uses UDP discovery and TCP audio on port 50132. Keep the USB link private. The pairing handshake and audio are unencrypted. Pairing data is also on the prepared USB drive.
+- **Master TCP** in the Windows Toolkit also offers a standalone receiver for other programs. Choose an output and start it. For standard QLC+ Audio Triggers use the playback side of VB-CABLE and set the input in QLC+ to CABLE Output. Only one receiver can own the RX3 stream.
+- **OverCue Live** adds Stems automatically. Connect the iPhone instead of the PC, keep OverCue Stems open and load an unprepared local USB track on either deck. The drive retains 16 recent completed packages. Allow transfers to finish before safe eject. Startup and transfer logs are under `RX3_RUNTIME/oc-live`.
+
+### Building from source on Windows
+
+Install the release requirements, Git Bash, GNU Make, LLVM with LLD, MinGW GCC and FFmpeg. Use a fresh checkout. Run these commands in the repository root with the Python environment active.
+
+```powershell
+python -m pip install --target build/mobile-tools ziglang==0.14.1
+git clone --branch v1.3.2 --depth 1 https://github.com/madler/zlib.git build/overcue-link/zlib
+python -m scripts.build_oc_codec
+python -m scripts.build_live
+$env:RX3_PREBUILT_HOOK = (Resolve-Path build/prebuilt/librx3_core.so).Path
+python -m PyInstaller packaging/toolkit.spec
+```
+
+The Windows build embeds both ARM workers, the standalone codec with its notices and the desktop WASAPI library. For a development build, prepare the dependencies described in `scripts/build_oc_codec.py` and `scripts/overcue_link.py`, use the pinned Zig and zlib trees, Clang/LLD and MinGW GCC, then run `python -m scripts.build_live`. Set `RX3_PREBUILT_HOOK` to the printed path before running `python -m PyInstaller packaging/toolkit.spec`.
+
 <p align="center">
   <b>More ways to play your XDJ-RX3, straight from your rekordbox USB drive.</b><br>
   Prepare stems, add sample pads, mix in key and make Beat Jump go further. No firmware flashing.

@@ -13,7 +13,7 @@ If the audio position observer cannot start, deck state and available phrase ana
 
 ## What it sends
 
-One JSON datagram to UDP port 50123, addressed directly to the current PC link-local address (`169.254.186.95`). It goes out when something changes on a deck, and every two seconds anyway, so a listener started mid-set catches up at once. Each datagram carries both decks whole:
+One JSON datagram to UDP port 50123, sent to the USB link-local broadcast address (`169.254.255.255`). It goes out when something changes on a deck, and every two seconds anyway, so a listener started mid-set catches up at once. Each datagram carries both decks whole:
 
     {"type":"now-playing","version":1,"sequence":42,"reason":"change",
      "decks":[{"deck":1,"loaded":true,"onAir":true,"trackId":1234,

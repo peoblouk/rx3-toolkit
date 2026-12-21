@@ -122,7 +122,43 @@ def self_test() -> None:
         raise SystemExit(f"the job slot does not start idle: {status}")
     if surface.job_cancel()["value"]:
         raise SystemExit("cancelling an idle job claimed to have stopped one")
+    if sys.platform == "win32" and hasattr(sys, "_MEIPASS"):
+        check_live_bundle(surface)
     print(f"self-test ok: {len(names)} operations, interface at {page}")
+
+
+def check_live_bundle(surface):
+    """Prove the frozen installer can build both features without development tools."""
+    import os
+    import tempfile
+    from app.runtime import build, live
+    from scripts import rx3_audio
+    import ctypes
+
+    folder = live.asset_dir()
+    if (folder / "pair").exists():
+        raise RuntimeError("Personal pairing file in release")
+    ctypes.CDLL(str(folder / "wasapi.dll")).cable_open
+    before = os.environ.get("RX3_TOOLKIT_HOME")
+    try:
+        with tempfile.TemporaryDirectory() as work:
+            os.environ["RX3_TOOLKIT_HOME"] = work
+            out = pathlib.Path(work)
+            key = out / "fixture.key"
+            key.write_bytes(b"0123456789012345678901234567890\n")
+            answer = surface.mod_selection("1.20", [], live.PHONE, True)
+            if not answer["ok"] or "stems" not in answer["value"]:
+                raise RuntimeError("Missing OverCue dependency")
+            result = build.build_runtime("1.20", [live.PHONE, live.AUDIO], key, out)
+            if set(result.patches) != {"core", "stems", live.PHONE, live.AUDIO}:
+                raise RuntimeError("Incorrect live module selection")
+            if len(rx3_audio.pair_path().read_bytes()) != 64:
+                raise RuntimeError("Missing receiver pairing")
+    finally:
+        if before is None:
+            os.environ.pop("RX3_TOOLKIT_HOME", None)
+        else:
+            os.environ["RX3_TOOLKIT_HOME"] = before
 
 
 def main() -> None:
@@ -135,9 +171,17 @@ def main() -> None:
     import webview
 
     surface = bridge.Bridge()
+    master = "--master-tcp" in sys.argv
+    if master:
+        status = surface.audio_status()
+        if status["ok"] and status["value"]["state"] == "external":
+            return
+        devices = surface.audio_devices()
+        if devices["ok"] and devices["value"]["selected"]:
+            surface.audio_start(devices["value"]["selected"])
     window = webview.create_window(
         PRODUCT,
-        url=(resources() / "index.html").as_uri(),
+        url=(resources() / "index.html").as_uri() + ("#master-tcp" if master else ""),
         js_api=surface,
         width=1180,
         height=820,

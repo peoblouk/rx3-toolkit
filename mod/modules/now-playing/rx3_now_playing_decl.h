@@ -88,7 +88,7 @@ typedef int (*now_playing_on_air_fn)(unsigned int, int);
    broadcast reaches the computer on the other end and nothing routed. The
    limited broadcast 255.255.255.255 would leave on every interface. */
 #define NOW_PLAYING_PORT 50123u
-#define NOW_PLAYING_DESTINATION 0x5fbafea9u    /* 169.254.186.95, network order */
+#define NOW_PLAYING_DESTINATION 0xfffffea9u    /* 169.254.255.255, network order */
 #define NOW_PLAYING_HEARTBEAT_MS 2000
 #define NOW_PLAYING_DATAGRAM_MAX 2048u
 

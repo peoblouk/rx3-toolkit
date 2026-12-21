@@ -159,6 +159,9 @@ static int stems_feature_install(void)
     if (!framework->provide_mix(stems_mix_state) ||
         !framework->provide_waveform(stems_waveform)) return 0;
     __atomic_store_n(&stems_callbacks_enabled, 1u, __ATOMIC_SEQ_CST);
+#ifdef RX3_OC_LIVE
+    stems_live_start();
+#endif
     return framework->panels->register_row(&stems_row);
 }
 
@@ -169,6 +172,9 @@ static void stems_feature_remove(void)
     framework->withdraw_waveform(stems_waveform);
     framework->withdraw_mix(stems_mix_state);
     __atomic_store_n(&stems_callbacks_enabled, 0u, __ATOMIC_SEQ_CST);
+#ifdef RX3_OC_LIVE
+    stems_live_stop();
+#endif
     framework->panels->unregister_row(&stems_row);
     framework->audio->release_deck_stream(&stems_decks);
     framework->input->unregister_owner(&stems_decks);

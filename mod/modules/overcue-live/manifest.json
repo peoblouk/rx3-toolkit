@@ -1,0 +1,17 @@
+{
+  "id": "overcue-live",
+  "name": {"en": "OverCue Live", "fr": "OverCue Live"},
+  "description": {
+    "en": "Load a local track on either deck to separate it on an iPhone running OverCue Stems. Reuse up to 16 tracks cached on USB.",
+    "fr": "Chargez un morceau local sur une platine pour le séparer sur un iPhone avec OverCue Stems. Le cache USB conserve jusqu’à 16 morceaux."
+  },
+  "firmwares": ["1.20"],
+  "default": false,
+  "order": 110,
+  "category": "stems",
+  "runtime_directory": "overcue-live",
+  "namespace": "oc_live",
+  "requires": ["stems"],
+  "conflicts": [],
+  "files": [{"source": "module.sh", "target": "module.sh"}]
+}

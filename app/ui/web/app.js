@@ -14,6 +14,7 @@ var state = {
   drive: null,
   report: null,
   firmware: null,
+  firmwares: [],
   modules: [],
   selected: [],
   key: "",
@@ -396,6 +397,22 @@ function moduleTile(item) {
   if (explanation) {
     var wrapper = el("div", "module-config"); wrapper.append(tile, explanation); tile = wrapper;
   }
+  if (item.id === "audio-link" || item.id === "overcue-live") {
+    var linked = el("div", "module-config");
+    linked.append(tile);
+    if (item.id === "audio-link") {
+      var actions = el("div", "row module-settings");
+      var receiver = el("button", "btn small", t("master.open"));
+      receiver.dataset.go = "master";
+      actions.append(receiver);
+      linked.append(actions);
+    } else {
+      var instructions = el("details", "module-guide");
+      instructions.append(el("summary", null, t("master.phone")), el("p", null, t("master.overcue")));
+      linked.append(instructions);
+    }
+    return linked;
+  }
   if (item.id === "browse-columns") {
     var group=el("div","module-config"), settings=el("div","module-settings");
     var label=el("label","field-label",t("browseColumn.field"));
@@ -686,11 +703,23 @@ function renderSummary() {
   chips.replaceChildren();
   for (var i = 0; i < names.length; i++) chips.append(el("li", null, names[i]));
 
+  var warning = document.getElementById("modules-conflict");
+  var conflict = "";
+  for (var item of selected) {
+    var other = (item.conflicts || []).find(function (id) { return state.selected.includes(id); });
+    if (other) {
+      conflict = t("modules.conflict", {first:moduleName(item.id), second:moduleName(other)});
+      break;
+    }
+  }
+  warning.hidden = !conflict;
+  warning.textContent = conflict;
   var note = document.getElementById("build-note");
-  note.textContent = !selected.length ? t("modules.nothing")
+  note.textContent = conflict ? conflict : !selected.length ? t("modules.nothing")
     : !state.output ? t("modules.needOutput")
     : state.logo && state.selected.indexOf("logo") >= 0 ? t("modules.withLogo") : "";
-  document.getElementById("installation-confirm").disabled = !selected.length || !state.output;
+  document.getElementById("installation-confirm").disabled = Boolean(conflict) || !selected.length || !state.output ||
+    document.getElementById("target-firmware").disabled;
   document.getElementById("installation-confirm").textContent = t(state.key ? "modules.build" : "install.continue");
   document.getElementById("installation-step").textContent = state.key ? t("install.ready") : t("install.first");
   renderPreparationSummary();
@@ -707,20 +736,34 @@ async function onToggle(event) {
   renderModules();
 }
 
-async function loadModules() {
-  var modules = await ask("mod_modules", state.firmware);
-  if (!modules) return;
-  state.modules = modules;
-  var wanted = [];
-  for (var i = 0; i < modules.length; i++) {
-    if (modules[i].selectable && modules[i].default) wanted.push(modules[i].id);
+async function loadModules(firmware, wanted) {
+  var picker = document.getElementById("target-firmware");
+  var list = document.getElementById("module-list");
+  picker.disabled = true;
+  list.inert = true;
+  document.getElementById("installation-confirm").disabled = true;
+  try {
+    var modules = await ask("mod_modules", firmware);
+    if (!modules) return;
+    var chosen = [];
+    for (var item of modules) {
+      if (!item.selectable || !(wanted ? wanted.includes(item.id) : item.default)) continue;
+      var next = await ask("mod_selection", firmware, chosen, item.id, true);
+      if (!next) return;
+      chosen = next;
+    }
+    // Keep the installed version, visible options and build target in sync
+    // even if the bridge refuses a selection halfway through a change.
+    state.firmware = firmware;
+    state.modules = modules;
+    state.selected = chosen;
+  } finally {
+    list.inert = false;
+    picker.disabled = !state.firmware;
+    picker.value = state.firmware || "";
+    document.getElementById("firmware").textContent = picker.value;
+    renderModules();
   }
-  state.selected = [];
-  for (var j = 0; j < wanted.length; j++) {
-    state.selected = (await ask(
-      "mod_selection", state.firmware, state.selected, wanted[j], true)) || state.selected;
-  }
-  renderModules();
 }
 
 async function selectDriveModules(report) {
@@ -732,15 +775,8 @@ async function selectDriveModules(report) {
     renderModules();
     return;
   }
-  var wanted = report.mod.modules || [], chosen = [];
-  for (var i = 0; i < wanted.length; i++) {
-    if (!selectable(wanted[i])) continue;
-    var next = await ask("mod_selection", state.firmware, chosen, wanted[i], true);
-    if (!next) return;
-    chosen = next;
-  }
-  state.selected = chosen;
-  renderModules();
+  var firmware = state.firmwares.includes(report.mod.firmware) ? report.mod.firmware : state.firmware;
+  if (firmware) await loadModules(firmware, report.mod.modules || []);
 }
 
 var keySource = null;
@@ -954,12 +990,11 @@ function describeResult(job) {
 // Wiring -----------------------------------------------------------------------
 
 async function boot() {
-  var firmwares = await ask("mod_firmwares");
-  // Both supported versions share the same modules and GUI addresses.
-  // Keep one build target internally; the UI shows compatibility, not a choice.
-  document.getElementById("firmware").textContent = (firmwares || []).join(" / ");
-  state.firmware = (firmwares && firmwares[0]) || null;
-  if (state.firmware) await loadModules();
+  state.firmwares = await ask("mod_firmwares") || [];
+  var picker = document.getElementById("target-firmware");
+  picker.replaceChildren();
+  state.firmwares.forEach(function (version) { picker.add(new Option(version, version)); });
+  if (state.firmwares.length) await loadModules(state.firmwares[state.firmwares.length - 1]);
 
   await useKeySource();
   setOutput("");
@@ -968,6 +1003,9 @@ async function boot() {
 }
 
 function wire() {
+  document.getElementById("target-firmware").addEventListener("change", function (event) {
+    loadModules(event.target.value, state.selected);
+  });
   var tabs = Array.prototype.slice.call(document.querySelectorAll("nav button"));
   for (var i = 0; i < tabs.length; i++) {
     tabs[i].addEventListener("click", function (event) {
@@ -1134,7 +1172,7 @@ async function connect() {
     await window.rx3logo.start();
     await window.rx3stems.start();
 
-    show("drive");
+    show(window.location && window.location.hash === "#master-tcp" ? "master" : "drive");
     ready = true;
     panel.hidden = true;
   } catch (_) {
